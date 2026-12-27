@@ -1,0 +1,93 @@
+# 告警规则：服务可用性、主机资源、容器资源、业务指标
+# 说明：Prometheus 只负责"评估 + 产生 ALERTS 时序"，真正发通知需要 Alertmanager（本骨架未包含）。
+# 与指导书对齐：HighCPUUsage 的阈值/持续时间为 > 20% / for 30s，便于在一次 stress 压测里看到
+# inactive → pending → firing → resolved 的完整过程；生产环境应把 20 调高。
+groups:
+  - name: service-availability
+    interval: 30s
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: "服务 {{ $labels.job }} 已下线"
+          description: "实例 {{ $labels.instance }}（job={{ $labels.job }}，service={{ $labels.service }}）连续 1 分钟无法抓取，请检查容器状态与网络。"
+
+  - name: host-resources
+    interval: 30s
+    rules:
+      # 指导书原文规则：CPU 使用率超过 20% 持续 30s 即 firing
+      - alert: HighCPUUsage
+        expr: |
+          100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100) > 20
+        for: 30s
+        labels:
+          severity: warning
+          category: host
+        annotations:
+          summary: "宿主机 CPU 使用率超过 20%"
+          description: "最近 1 分钟 CPU 平均使用率 {{ $value | humanize }}%，已持续 30 秒超过 20%。"
+
+      - alert: HighMemoryUsage
+        expr: |
+          (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 85
+        for: 2m
+        labels:
+          severity: warning
+          category: host
+        annotations:
+          summary: "主机内存使用率过高（{{ $labels.instance }}）"
+          description: "内存使用率 {{ $value | humanize }}%，已持续 2 分钟超过 85%，请检查是否有容器内存泄漏。"
+
+  - name: container-resources
+    interval: 30s
+    rules:
+      - alert: ContainerHighCPU
+        expr: |
+          sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[5m])) * 100 > 80
+        for: 3m
+        labels:
+          severity: warning
+          category: container
+        annotations:
+          summary: "容器 CPU 使用率过高（{{ $labels.name }}）"
+          description: "容器 {{ $labels.name }} 5 分钟平均 CPU 占用 {{ $value | humanize }}%，持续 3 分钟超过 80%。"
+
+      - alert: ContainerHighMemory
+        expr: |
+          sum by (name) (container_memory_working_set_bytes{name!=""}) > 1.5 * 1024 * 1024 * 1024
+        for: 3m
+        labels:
+          severity: warning
+          category: container
+        annotations:
+          summary: "容器内存占用过高（{{ $labels.name }}）"
+          description: "容器 {{ $labels.name }} 工作集内存 {{ $value | humanize1024 }}B，超过 1.5 GiB。"
+
+  - name: business-metrics
+    interval: 30s
+    rules:
+      - alert: DemoApiHighErrorRate
+        expr: |
+          sum(rate(demo_api_errors_total[5m])) / clamp_min(sum(rate(demo_api_requests_total[5m])), 1e-9) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+          category: business
+        annotations:
+          summary: "demo-api 错误率超过 5%"
+          description: "最近 5 分钟错误率 {{ $value | humanizePercentage }}，超过阈值 5%。"
+
+      - alert: DemoApiSlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(demo_api_request_duration_seconds_bucket[5m]))) > 1
+        for: 2m
+        labels:
+          severity: warning
+          category: business
+        annotations:
+          summary: "demo-api P95 响应时间超过 1s"
+          description: "P95 响应时间 {{ $value | humanizeDuration }}，请检查下游依赖或压测流量。"

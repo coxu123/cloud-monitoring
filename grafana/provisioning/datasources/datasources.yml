@@ -1,0 +1,42 @@
+# Grafana 数据源自动装配
+# 说明：指导书里的「Connect data source → Save & test」（TC-03）与本文件的自动装配是同一件事，
+# 打开已存在的 Prometheus / Loki 数据源点 Save & test 即可复现；editable: true 便于演示
+# TC-B03（把 URL 改成 localhost:9090 应失败），演示完改回 http://prometheus:9090 再 Save。
+apiVersion: 1
+
+# 删除同名数据源后由本文件重建，避免手工改动与配置漂移
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+  - name: Loki
+    orgId: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    orgId: 1
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s
+      prometheusType: Prometheus
+      prometheusVersion: 2.47.0
+      # 让 Grafana 的告警面板能直接关联 Prometheus 规则
+      manageAlerts: true
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    orgId: 1
+    url: http://loki:3100
+    isDefault: false
+    editable: true
+    jsonData:
+      maxLines: 1000
+      # 从日志里的 trace_id / request_id 派生其他数据源时使用，可留空
+      derivedFields: []

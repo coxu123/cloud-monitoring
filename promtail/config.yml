@@ -1,0 +1,83 @@
+# Promtail：采集容器 json-file 日志 + demo-api 业务日志文件
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: info
+
+# 记录"读到哪个文件的哪个位置"，容器重启后不重复推送
+positions:
+  filename: /var/lib/promtail/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    batchwait: 1s
+    batchsize: 1048576
+    backoff_config:
+      min_period: 500ms
+      max_period: 5m
+      max_retries: 10
+
+scrape_configs:
+  # 1) 采集所有容器的 json-file 日志
+  #    为什么不用 docker_sd：promtail 2.9.4 内置的 Docker 客户端 API 版本是 1.42，Docker 29 要求 >= 1.44，
+  #    docker_sd 会每隔 5s 报 "client version 1.42 is too old" 且发现不到任何容器；
+  #    DOCKER_API_VERSION 在 2.9.4 里不生效。所以改为直接读宿主机上的
+  #    /var/lib/docker/containers/<id>/<id>-json.log（compose 已把该目录只读挂进 promtail）。
+  - job_name: docker
+    static_configs:
+      - targets: ["localhost"]
+        labels:
+          job: docker
+          __path__: /var/lib/docker/containers/*/*-json.log
+    pipeline_stages:
+      # 从文件名里取出容器 ID 前 12 位，便于按容器区分日志
+      # /var/lib/docker/containers/004c6f4aac28.../004c6f4aac28...-json.log -> container_id=004c6f4aac28
+      - regex:
+          expression: "/var/lib/docker/containers/(?P<container_id>[0-9a-f]{12})[0-9a-f]*/.*-json.log"
+          source: filename
+      - labels:
+          container_id:
+      # json-file 每行是 {"log":"...","stream":"stdout","time":"..."}，先把正文/流/时间解出来
+      - json:
+          expressions:
+            output: log
+            stream: stream
+            timestamp: time
+      # docker 的 log 字段末尾带一个换行，去掉，免得 Loki 里每条日志后面多一行空行
+      - template:
+          source: output
+          template: '{{ .Value | trimSuffix "\n" }}'
+      - labels:
+          stream:
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+      # 只把真正的日志正文推给 Loki（不是整串 JSON）
+      - output:
+          source: output
+
+  # 2) 直接采集 demo-api 落盘的日志文件（与容器 stdout 互补，便于演示文件采集）
+  - job_name: demo-api-file
+    static_configs:
+      - targets: ["localhost"]
+        labels:
+          job: demo-api
+          service: demo-api
+          container: demo-api
+          __path__: /var/log/demo-api/*.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            logger: logger
+            message: message
+            endpoint: endpoint
+            status: status
+            duration_ms: duration_ms
+            event_time: timestamp
+      - labels:
+          level:
+          endpoint:
+      - timestamp:
+          source: event_time
+          format: RFC3339Nano
